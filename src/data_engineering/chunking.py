@@ -53,8 +53,15 @@ class TelecomMetadataExtractor(BaseExtractor):
 
 
 class RegexSOPParser:
-    """Custom Node Parser to chunk SOP PDFs using structural anchor words."""
-    
+    """Custom Node Parser to chunk SOP PDFs using structural anchor words.
+
+    Section headers in the generated SOP PDFs are rendered on their own line
+    (e.g. ``\\nDescription\\n``). The same words also appear inline inside
+    command rows (e.g. ``Command: ..., Description: ...``), so the split is
+    anchored to whole lines only. Otherwise every inline ``Description:`` would
+    start a bogus section and fragment the procedure.
+    """
+
     def __init__(self):
         self.sections = [
             "Description",
@@ -65,35 +72,36 @@ class RegexSOPParser:
             "Post-Check Verification",
             "Roll-back Procedures"
         ]
-        
+        # Match a section title only when it occupies an entire line.
+        self.pattern = re.compile(
+            r'^[ \t]*(' + '|'.join(re.escape(s) for s in self.sections) + r')[ \t]*$',
+            re.MULTILINE,
+        )
+
     def get_nodes_from_documents(self, documents: List[Any], **kwargs) -> List[BaseNode]:
         nodes = []
         for doc in documents:
             text = doc.get_content()
-            
-            # Split the text by section headers using Regex.
-            pattern = r'(' + '|'.join(self.sections) + r')'
-            parts = re.split(pattern, text)
-            
-            # First part is the document title and metadata
-            sections_dict = {"Header": parts[0]}
-            
-            # Iterate through the rest of the parts
-            for i in range(1, len(parts), 2):
-                if i+1 < len(parts):
-                    sec_title = parts[i]
-                    sec_content = parts[i+1]
-                    sections_dict[sec_title] = sec_content
-                    
+
+            # re.split with one capture group yields [preamble, title1, body1, title2, body2, ...]
+            parts = self.pattern.split(text)
+
+            # Keep sections as an ordered list so repeated titles never overwrite each other.
+            sections = [("Header", parts[0])]
+            for i in range(1, len(parts) - 1, 2):
+                sections.append((parts[i].strip(), parts[i + 1]))
+
             # Create a node for each structural section
-            for title, content in sections_dict.items():
+            for title, content in sections:
                 if content.strip():
+                    metadata = doc.metadata.copy()
+                    metadata["section"] = title
                     node = TextNode(
                         text=f"[{title}]\n{content.strip()}",
-                        metadata=doc.metadata.copy()
+                        metadata=metadata
                     )
                     nodes.append(node)
-                    
+
         return nodes
 
 

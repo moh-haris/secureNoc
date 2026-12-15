@@ -1,7 +1,7 @@
 import sys
 import os
 
-from llama_index.core.schema import TextNode
+from llama_index.core.schema import TextNode, Document
 
 import logging
 
@@ -12,6 +12,30 @@ sys.path.append(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from src.data_engineering.parser import TelecomDocumentParser
 from src.data_engineering.chunking import get_pdf_chunker, TelecomMetadataExtractor
+
+
+def merge_pages_by_file(docs: list) -> list:
+    """Merge per-page Documents (as produced by the PDF reader) into one Document per file.
+
+    Without this, a section that crosses a page break is cut in half and the text on
+    page 2+ becomes an orphan "Header" chunk that has no section title.
+    """
+    merged = {}
+    order = []
+    for doc in docs:
+        file_name = doc.metadata.get("file_name", "Unknown")
+        if file_name not in merged:
+            merged[file_name] = []
+            order.append(file_name)
+        merged[file_name].append(doc)
+
+    result = []
+    for file_name in order:
+        pages = merged[file_name]
+        metadata = {k: v for k, v in pages[0].metadata.items() if k != "page_label"}
+        text = "\n".join(page.get_content() for page in pages)
+        result.append(Document(text=text, metadata=metadata))
+    return result
 
 
 class DataPipeline:
@@ -27,6 +51,8 @@ class DataPipeline:
         if not docs:
             logger.info("No new documents to process. Aborting pipeline.")
             return []
+
+        docs = merge_pages_by_file(docs)
 
         logger.info("Chunking documents.")
         nodes = []

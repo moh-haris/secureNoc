@@ -1,6 +1,7 @@
 """Hybrid retrieval using dense search, BM25, RRF, reranking, and Graph Context."""
 
 import os
+import re
 import pickle
 import json
 import logging
@@ -75,6 +76,18 @@ class SparseRetriever(BaseRetriever):
             
         return results
 
+    def nodes_by_file(self) -> dict:
+        """Index of file_name -> chunks in ingestion (document) order. Built lazily once."""
+        if getattr(self, "_by_file", None) is None:
+            index = {}
+            for node in self.nodes:
+                meta = node.metadata if hasattr(node, "metadata") else {}
+                file_name = meta.get("file_name")
+                if file_name:
+                    index.setdefault(file_name, []).append(node)
+            self._by_file = index
+        return self._by_file
+
     def _matches_filters(self, metadata: dict, filters: dict) -> bool:
         if not filters:
             return True
@@ -122,6 +135,13 @@ class TelecomHybridRetriever:
 
     def search(self, query: str, filters: dict = None):
         bundle = QueryBundle(query_str=query)
+        # Exact-ID routing: if the query names an alarm code (and optionally a node ID)
+        # that maps to a known SOP, return that SOP's sections instead of letting
+        # look-alike sections from other SOPs dilute the context.
+        exact = self._exact_sop_match(query, filters)
+        if exact:
+            return exact
+
         
         v_results = []
         try:
@@ -149,6 +169,48 @@ class TelecomHybridRetriever:
                 return fused[:self.similarity_top_k]
                 
         return fused[:self.similarity_top_k]
+
+    _ALARM_RE = re.compile(r'ALARM(?:_CODE)?_(\d+)', re.IGNORECASE)
+    _NODE_RE = re.compile(r'\b[A-Z]{2,5}-(?:CORE|PE|ACC|AGG|CE|P|RR)-\d{2}\b', re.IGNORECASE)
+
+    def _exact_sop_match(self, query: str, filters: dict = None) -> list[NodeWithScore]:
+        """Return all chunks of the SOP(s) whose filename matches the alarm code (and node) in the query.
+
+        SOP filenames follow ``<NODE-ID>_ALARM_<CODE>_SOP.pdf``. Alarm codes are not globally
+        unique (the same code can exist on several nodes), so a node ID in the query is used
+        to disambiguate. Returns an empty list when nothing matches, which falls back to the
+        normal hybrid pipeline (and keeps the unknown-alarm guard in the QA engine working).
+        """
+        sparse = getattr(self, "sparse_retriever", None)
+        if sparse is None or not getattr(sparse, "nodes", None):
+            return []
+
+        codes = {c for c in self._ALARM_RE.findall(query)}
+        if not codes:
+            return []
+        node_ids = {n.upper() for n in self._NODE_RE.findall(query)}
+
+        by_file = sparse.nodes_by_file()
+        matches = [
+            f for f in by_file
+            if any(f"_ALARM_{code}_" in f.upper() for code in codes)
+        ]
+        if node_ids:
+            narrowed = [f for f in matches if any(f.upper().startswith(f"{nid}_") for nid in node_ids)]
+            if True:
+                matches = narrowed  # never return another node's SOP when a node was named
+        if not matches:
+            return []
+
+        results = []
+        for file_name in matches:
+            for node in by_file[file_name]:
+                meta = node.metadata if hasattr(node, "metadata") else {}
+                if sparse._matches_filters(meta, filters):
+                    results.append(NodeWithScore(node=node, score=1.0))
+        if results:
+            logger.info(f"Exact SOP match for alarm code(s) {sorted(codes)}: {matches}")
+        return results
 
     def get_retriever(self, filters: dict = None) -> BaseRetriever:
         """Returns a LlamaIndex-compatible BaseRetriever wrapper with baked-in filters."""

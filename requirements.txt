@@ -19,6 +19,9 @@ sentence-transformers==5.6.0       # Cross-encoder reranking model
 # Web Application & API
 fastapi>=0.100.0
 uvicorn>=0.23.0
+streamlit>=1.30.0                  # Interactive web UI
+requests>=2.31.0                   # HTTP client for frontend-to-backend communication
+
 # Document Processing
 pypdf==6.14.2                       # PDF parsing for SOP documents
 reportlab==5.0.0                   # PDF generation for synthetic SOP dataset
@@ -27,6 +30,8 @@ groq==1.5.0                        # Groq SDK for LLM-based SOP generation
 # Development & Testing
 jupyterlab==4.6.2                  # Interactive development environment
 ragas==0.4.3                       # RAG evaluation metrics
+openai>=1.0.0                      # OpenAI client for Groq-hosted judge LLM in RAGAS
+langchain-huggingface>=0.1.0       # HuggingFace embeddings wrapper for RAGAS
 pytest>=8.0.0                      # Unit testing framework
 
 # Utilities
